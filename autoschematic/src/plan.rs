@@ -1,8 +1,8 @@
-use autoschematic_core::{git_util::get_staged_files, report::PlanReport, util::load_autoschematic_config};
+use autoschematic_core::{config::AutoschematicConfig, report::PlanReport, util::load_autoschematic_config};
 use crossterm::style::Stylize;
 
 use crate::{
-    CONNECTOR_CACHE,
+    CONNECTOR_CACHE, output,
     selection::select_paths,
     spinner::show_spinner,
     util::{colour_op_message, try_colour_op_message_diff},
@@ -15,7 +15,8 @@ pub async fn plan(
 ) -> anyhow::Result<()> {
     let config = load_autoschematic_config()?;
 
-    let staged_files = get_staged_files()?;
+    let mut staged = crate::staged::StagedChanges::read(git2::Repository::discover(".")?)?;
+    let staged_files = staged.paths();
     let no_staged_files = staged_files.is_empty();
     let staged_files = select_paths(
         &config,
@@ -24,8 +25,6 @@ pub async fn plan(
         connector_filter.as_deref(),
         subpath_filter.as_deref(),
     )?;
-
-    let keystore = None;
 
     if staged_files.is_empty() {
         println!(
@@ -39,68 +38,71 @@ pub async fn plan(
         return Ok(());
     }
 
-    let mut need_print_frame_start = true;
-    let mut need_print_frame_end = false;
-    let mut have_nonempty_plan = false;
-    for path in staged_files {
-        let spinner_stop = show_spinner().await;
-
-        let Some(plan_report) = autoschematic_core::workflow::plan::plan(
-            &config,
-            CONNECTOR_CACHE.clone(),
-            keystore.clone(),
-            connector_filter,
-            &path,
-        )
-        .await?
-        else {
-            spinner_stop.send(()).unwrap();
-            continue;
-        };
-
-        // println!("{plan_report:#?}");
-
-        spinner_stop.send(()).unwrap();
-
-        if !plan_report.missing_outputs.is_empty() {
-            print_plan_addr(&plan_report);
-            println!("{}  ⊬ Missing outputs: ", frame());
-            for output in &plan_report.missing_outputs {
-                println!("{}    {}[{}]", frame(), output.addr.display(), output.key);
-            }
-
-            continue;
-        }
-
-        if plan_report.connector_ops.is_empty() {
-            continue;
-        }
-
-        have_nonempty_plan = true;
-
-        if need_print_frame_start {
-            need_print_frame_start = false;
-            need_print_frame_end = true;
-            print_frame_start();
-        }
-
-        print_plan(&plan_report);
+    let batch = plan_batch(&config, &mut staged, staged_files, connector_filter).await?;
+    if !batch.deferred.is_empty() {
+        anyhow::bail!("Incomplete plan: {} resource(s) need outputs", batch.deferred.len());
     }
-
-    if need_print_frame_end {
-        print_frame_end();
-    }
-
-    println!(" ◇ Plan complete.");
-    if !have_nonempty_plan {
-        println!("No changes for the selected staged resources.");
-        return Ok(());
-    }
-
     Ok(())
 }
 
+#[derive(Default)]
+pub struct PlanBatch {
+    pub ready: Vec<PlanReport>,
+    pub deferred: Vec<std::path::PathBuf>,
+}
+
+pub async fn plan_batch(
+    config: &AutoschematicConfig,
+    staged: &mut crate::staged::StagedChanges,
+    paths: Vec<std::path::PathBuf>,
+    connector: &Option<String>,
+) -> anyhow::Result<PlanBatch> {
+    let mut batch = PlanBatch::default();
+    for path in paths {
+        let spinner_stop = show_spinner().await;
+        let report = autoschematic_core::workflow::plan::plan_staged(
+            config,
+            CONNECTOR_CACHE.clone(),
+            None,
+            connector,
+            &path,
+            staged.contents(&path)?,
+        )
+        .await?;
+        let _ = spinner_stop.send(());
+        let Some(report) = report else { continue };
+
+        if !report.missing_outputs.is_empty() {
+            print_plan_addr(&report);
+            println!("{}  {}Missing outputs:", frame(), output::choose("⊬ ", ""));
+            for output in &report.missing_outputs {
+                println!("{}    {}[{}]", frame(), output.addr.display(), output.key);
+            }
+            batch.deferred.push(path);
+        } else if !report.connector_ops.is_empty() {
+            if batch.ready.is_empty() {
+                print_frame_start();
+            }
+            print_plan(&report);
+            batch.ready.push(report);
+        }
+    }
+    if !batch.ready.is_empty() {
+        print_frame_end();
+    }
+    if batch.deferred.is_empty() {
+        println!("{}Plan complete.", output::choose(" ◇ ", ""));
+        if batch.ready.is_empty() {
+            println!("No changes for the selected staged resources.");
+        }
+    }
+    Ok(batch)
+}
+
 pub fn print_frame_start() {
+    if output::plain() {
+        return;
+    }
     let term_width = crossterm::terminal::size().unwrap_or((80, 0)).0;
 
     let frame_width = 80.min(term_width);
@@ -109,7 +111,7 @@ pub fn print_frame_start() {
 
     frame.push_str(&"╔".dark_grey().to_string());
 
-    for _ in 0..frame_width - 2 {
+    for _ in 0..frame_width.saturating_sub(2) {
         frame.push_str(&"═".dark_grey().to_string());
     }
 
@@ -119,10 +121,17 @@ pub fn print_frame_start() {
 }
 
 pub fn frame() -> String {
-    "║".dark_grey().to_string()
+    if output::plain() {
+        String::new()
+    } else {
+        "║".dark_grey().to_string()
+    }
 }
 
 pub fn print_frame_end() {
+    if output::plain() {
+        return;
+    }
     let term_width = crossterm::terminal::size().unwrap_or((80, 0)).0;
 
     let frame_width = 80.min(term_width);
@@ -131,7 +140,7 @@ pub fn print_frame_end() {
 
     frame.push_str(&"╚".dark_grey().to_string());
 
-    for _ in 0..frame_width - 2 {
+    for _ in 0..frame_width.saturating_sub(2) {
         frame.push_str(&"═".dark_grey().to_string());
     }
 
@@ -144,16 +153,17 @@ pub fn print_plan_addr(plan_report: &PlanReport) {
     println!(
         "{} At {}/{}:",
         frame(),
-        plan_report.prefix.display().to_string().dark_grey(),
-        plan_report.virt_addr.display().to_string().bold()
+        output::styled(plan_report.prefix.display().to_string().dark_grey()),
+        output::styled(plan_report.virt_addr.display().to_string().bold())
     );
 
     if let Some(phy_addr) = &plan_report.phy_addr {
         println!(
-            "{}  ↪ {}/{}:",
+            "{}  {} {}/{}:",
             frame(),
-            plan_report.prefix.display().to_string().dark_grey(),
-            phy_addr.display().to_string().underline_dark_grey()
+            output::choose("↪", "->"),
+            output::styled(plan_report.prefix.display().to_string().dark_grey()),
+            output::styled(phy_addr.display().to_string().underline_dark_grey())
         );
     }
 }
@@ -184,7 +194,7 @@ pub fn print_plan(plan_report: &PlanReport) {
 
         for (i, line) in coloured_message.lines().enumerate() {
             if i == 0 {
-                println!("{}  ⟣ {}", frame(), line)
+                println!("{}  {} {}", frame(), output::choose("⟣", "-"), line)
             } else {
                 println!("{}  {}", frame(), line)
             }
