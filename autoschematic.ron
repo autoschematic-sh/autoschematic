@@ -9,6 +9,17 @@ AutoschematicConfig(
                     )
                 )
             ]
+        ),
+        "autoschematic-sdk-go/examples": Prefix(
+            connectors: [
+                Connector(
+                    shortname: "go-dummy",
+                    spec: GoLocal (
+                        root: "autoschematic-sdk-go/",
+                        path: "examples/dummy_connector/main.go"
+                    )
+                )
+            ]
         )
     }
 )

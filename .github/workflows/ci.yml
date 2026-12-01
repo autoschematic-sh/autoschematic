@@ -37,6 +37,11 @@ jobs:
         toolchain: ${{ matrix.rust }}
         components: rustfmt, clippy
 
+    - name: Install Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: "1.22"
+
     - name: Cache cargo registry
       uses: actions/cache@v4
       with:
@@ -62,6 +67,13 @@ jobs:
 
     - name: Run doc tests
       run: cargo test --workspace --doc
+
+    - name: Check Go formatting
+      run: test -z "$(gofmt -l autoschematic-sdk-go)"
+
+    - name: Run Go tests
+      working-directory: autoschematic-sdk-go
+      run: go test ./...
 
   # coverage:
   #   name: Code Coverage
