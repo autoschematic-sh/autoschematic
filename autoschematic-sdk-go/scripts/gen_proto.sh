@@ -1,7 +1,9 @@
 #!/bin/bash
-set -exo pipefail
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
 OUT_DIR=./generated/connectorpb
+mkdir -p "$OUT_DIR"
 GO_PKG='Mconnector.proto=github.com/autoschematic-sh/autoschematic/autoschematic-sdk-go/generated/connectorpb;connectorpb'
 
 protoc \

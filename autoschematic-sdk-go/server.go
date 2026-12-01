@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 
 	"github.com/autoschematic-sh/autoschematic/autoschematic-sdk-go/generated/connectorpb"
 	"google.golang.org/grpc"
@@ -277,10 +276,6 @@ func (s *connectorServer) Unbundle(ctx context.Context, req *connectorpb.Unbundl
 }
 
 func CreateConnectorServer(impl Connector, socketPath string) (*grpc.Server, net.Listener, error) {
-	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
-		return nil, nil, fmt.Errorf("remove stale socket: %w", err)
-	}
-
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen on %s: %w", socketPath, err)
