@@ -141,6 +141,13 @@ pub enum Spec {
     TypescriptLocal {
         path: PathBuf,
     },
+    GoLocal {
+        path: PathBuf,
+        #[serde(default)]
+        go: Option<PathBuf>,
+        #[serde(default)]
+        root: Option<PathBuf>,
+    },
     PythonLocal {
         path: PathBuf,
     },
@@ -160,6 +167,7 @@ impl Spec {
             Spec::CargoLocal { protocol, .. } => protocol.clone(),
             Spec::Pip { protocol, .. } => protocol.clone(),
             Spec::TypescriptLocal { .. } => Protocol::Grpc,
+            Spec::GoLocal { .. } => Protocol::Grpc,
             Spec::PythonLocal { .. } => Protocol::Grpc,
         }
     }
@@ -296,6 +304,27 @@ impl Spec {
                     args,
                 })
             }
+            Spec::GoLocal { path, go, root } => {
+                let binary = go.clone().unwrap_or_else(|| PathBuf::from("go"));
+                let args = if let Some(root) = root {
+                    if !root.join(path).exists() {
+                        bail!("launch_server_binary: {}: not found", root.join(path).display())
+                    }
+                    vec![
+                        "-C".into(),
+                        root.to_string_lossy().to_string(),
+                        "run".into(),
+                        path.to_string_lossy().to_string(),
+                    ]
+                } else {
+                    if !path.exists() {
+                        bail!("launch_server_binary: {}: not found", path.display())
+                    }
+                    vec!["run".into(), path.to_string_lossy().to_string()]
+                };
+
+                Ok(SpecCommand { binary, args })
+            }
             Spec::Pip {
                 name, binary, module, ..
             } => {
@@ -400,5 +429,42 @@ impl AutoschematicConfig {
         tracing::debug!("Resource group map: {:?}", res);
 
         res
+    }
+}
+
+#[cfg(test)]
+mod go_local_tests {
+    use super::*;
+
+    #[test]
+    fn go_local_module_command_and_defaults() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let spec: Spec = crate::util::RON
+            .from_str(&format!("GoLocal(root: {:?}, path: \".\")", root))
+            .unwrap();
+        assert!(matches!(spec.protocol(), Protocol::Grpc));
+        assert!(spec.pre_command().unwrap().is_none());
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("go"));
+        assert_eq!(command.args, vec!["-C", root.to_str().unwrap(), "run", "."]);
+    }
+
+    #[test]
+    fn go_local_file_and_custom_executable() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/config.rs");
+        let spec = Spec::GoLocal {
+            path: path.clone(),
+            go: Some(PathBuf::from("custom-go")),
+            root: None,
+        };
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("custom-go"));
+        assert_eq!(command.args, vec!["run", path.to_str().unwrap()]);
+        let missing = Spec::GoLocal {
+            path: path.join("missing"),
+            go: None,
+            root: None,
+        };
+        assert!(missing.command().is_err());
     }
 }
