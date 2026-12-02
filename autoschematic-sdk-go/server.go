@@ -276,7 +276,7 @@ func (s *connectorServer) Unbundle(ctx context.Context, req *connectorpb.Unbundl
 }
 
 func CreateConnectorServer(impl Connector, socketPath string) (*grpc.Server, net.Listener, error) {
-	listener, err := net.Listen("unix", socketPath)
+	listener, err := listenConnector(socketPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen on %s: %w", socketPath, err)
 	}

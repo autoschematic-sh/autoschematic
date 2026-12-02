@@ -39,15 +39,15 @@ func (testConnector) OpExec(context.Context, string, string) (OpExecResponse, er
 	return OpExecResponse{Outputs: map[string]string{"id": "123"}, FriendlyMessage: "Created"}, nil
 }
 
-func TestUnixTransport(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "connector.sock")
+func TestLocalTransport(t *testing.T) {
+	path, dial := testTransport(t)
 	server, listener, err := CreateConnectorServer(testConnector{}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Stop()
 	go server.Serve(listener)
-	conn, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient("passthrough:///connector", grpc.WithContextDialer(dial), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}

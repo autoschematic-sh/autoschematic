@@ -7,7 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use tokio::{net::UnixListener, sync::Mutex};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::sync::Mutex;
+#[cfg(unix)]
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{
     Request, Response, Status,
@@ -16,10 +19,7 @@ use tonic::{
 
 use tracing_subscriber::EnvFilter;
 
-use crate::{
-    bundle::UnbundleResponseElement,
-    connector::{ConnectorOutbox, spawn::wait_for_socket},
-};
+use crate::{bundle::UnbundleResponseElement, connector::ConnectorOutbox};
 
 use crate::connector;
 use crate::connector::Connector;
@@ -358,15 +358,17 @@ impl GrpcConnector for GrpcConnectorServer {
     }
 }
 
-/// Launch the gRPC server over a Unix-domain socket
+/// Launch the gRPC server over the platform’s local connector transport.
 pub async fn launch_server<C: Connector>(name: &str, prefix: &Path, socket: &Path, outbox: ConnectorOutbox) -> Result<()> {
     let conn_impl = C::new(name, prefix, outbox).await.context("Failed to initialize connector")?;
     let svc = ConnectorServer::new(GrpcConnectorServer {
         inner: Arc::new(Mutex::new(conn_impl)),
     });
 
-    let uds = UnixListener::bind(socket).context("bind failed")?;
-    let incoming = UnixListenerStream::new(uds);
+    #[cfg(unix)]
+    let incoming = UnixListenerStream::new(UnixListener::bind(socket).context("bind failed")?);
+    #[cfg(windows)]
+    let incoming = windows::incoming(socket)?;
     Server::builder()
         .add_service(svc)
         .serve_with_incoming(incoming)
@@ -382,12 +384,40 @@ pub struct GrpcConnectorClient {
 
 impl GrpcConnectorClient {
     pub async fn connect(socket: &Path) -> Result<Self> {
-        let uri = format!("unix://{}", socket.display());
-        let channel = Endpoint::try_from(uri)?.connect().await.context("gRPC dial failed")?;
+        #[cfg(unix)]
+        let channel = Endpoint::try_from(format!("unix://{}", socket.display()))?
+            .connect()
+            .await
+            .context("gRPC dial failed")?;
+        #[cfg(windows)]
+        let channel = {
+            let path = socket.to_owned();
+            Endpoint::from_static("http://localhost")
+                .connect_timeout(Duration::from_secs(5))
+                .connect_with_connector(tower::service_fn(move |_| {
+                    let path = path.clone();
+                    async move {
+                        crate::connector::spawn::pipe::connect(&path)
+                            .await
+                            .map(hyper_util::rt::TokioIo::new)
+                    }
+                }))
+                .await
+                .with_context(|| format!("gRPC dial failed for {socket:?}"))?
+        };
         Ok(Self {
             inner: Arc::new(Mutex::new(GrpcClient::new(channel))),
         })
     }
+}
+
+fn wire_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    return path.replace('\\', "/");
+
+    #[cfg(unix)]
+    path.into_owned()
 }
 
 #[async_trait]
@@ -407,9 +437,7 @@ impl Connector for GrpcConnectorClient {
     }
 
     async fn filter(&self, addr: &Path) -> Result<connector::FilterResponse> {
-        let req = FilterRequest {
-            addr: addr.to_string_lossy().into(),
-        };
+        let req = FilterRequest { addr: wire_path(addr) };
 
         let resp = self.inner.lock().await.filter(Request::new(req)).await?.into_inner();
 
@@ -418,7 +446,7 @@ impl Connector for GrpcConnectorClient {
 
     async fn list(&self, subpath: &Path) -> Result<Vec<PathBuf>> {
         let req = ListRequest {
-            subpath: subpath.to_string_lossy().into(),
+            subpath: wire_path(subpath),
         };
         let resp = self.inner.lock().await.list(Request::new(req)).await?.into_inner();
         Ok(resp.addrs.into_iter().map(PathBuf::from).collect())
@@ -430,9 +458,7 @@ impl Connector for GrpcConnectorClient {
     }
 
     async fn get(&self, addr: &Path) -> Result<Option<connector::GetResourceResponse>> {
-        let req = GetRequest {
-            addr: addr.to_string_lossy().into(),
-        };
+        let req = GetRequest { addr: wire_path(addr) };
         let resp = self.inner.lock().await.get(Request::new(req)).await?.into_inner();
         if !resp.exists {
             return Ok(None);
@@ -457,7 +483,7 @@ impl Connector for GrpcConnectorClient {
         desired: Option<Vec<u8>>,
     ) -> Result<Vec<connector::PlanResponseElement>> {
         let req = PlanRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             current: current.unwrap_or_default(),
             desired: desired.unwrap_or_default(),
         };
@@ -479,7 +505,7 @@ impl Connector for GrpcConnectorClient {
 
     async fn op_exec(&self, addr: &Path, op: &str) -> Result<connector::OpExecResponse> {
         let req = OpExecRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             op: op.into(),
         };
         let resp = self.inner.lock().await.op_exec(Request::new(req)).await?.into_inner();
@@ -500,9 +526,7 @@ impl Connector for GrpcConnectorClient {
     }
 
     async fn addr_virt_to_phy(&self, addr: &Path) -> Result<connector::VirtToPhyResponse> {
-        let req = AddrVirtToPhyRequest {
-            addr: addr.to_string_lossy().into(),
-        };
+        let req = AddrVirtToPhyRequest { addr: wire_path(addr) };
         let msg = self
             .inner
             .lock()
@@ -528,9 +552,7 @@ impl Connector for GrpcConnectorClient {
     }
 
     async fn addr_phy_to_virt(&self, addr: &Path) -> Result<Option<PathBuf>> {
-        let req = AddrPhyToVirtRequest {
-            addr: addr.to_string_lossy().into(),
-        };
+        let req = AddrPhyToVirtRequest { addr: wire_path(addr) };
         let resp = self
             .inner
             .lock()
@@ -577,7 +599,7 @@ impl Connector for GrpcConnectorClient {
         };
 
         let req = GetDocRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             ident: Some(ident),
         };
 
@@ -596,7 +618,7 @@ impl Connector for GrpcConnectorClient {
 
     async fn eq(&self, addr: &Path, a: &[u8], b: &[u8]) -> Result<bool> {
         let req = EqRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             a: a.to_vec(),
             b: b.to_vec(),
         };
@@ -606,7 +628,7 @@ impl Connector for GrpcConnectorClient {
 
     async fn diag(&self, addr: &Path, a: &[u8]) -> Result<Option<connector::DiagnosticResponse>> {
         let req = DiagRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             a: a.to_vec(),
         };
 
@@ -668,7 +690,7 @@ impl Connector for GrpcConnectorClient {
         state: Option<Vec<u8>>,
     ) -> anyhow::Result<connector::TaskExecResponse> {
         let req = TaskExecRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             body,
             arg: arg.unwrap_or_default(),
             state: state.unwrap_or_default(),
@@ -727,7 +749,7 @@ impl Connector for GrpcConnectorClient {
 
     async fn unbundle(&self, addr: &Path, bundle: &[u8]) -> Result<Vec<UnbundleResponseElement>> {
         let req = UnbundleRequest {
-            addr: addr.to_string_lossy().into(),
+            addr: wire_path(addr),
             bundle: bundle.to_vec(),
         };
         let resp = self.inner.lock().await.unbundle(Request::new(req)).await?.into_inner();
@@ -743,9 +765,8 @@ impl Connector for GrpcConnectorClient {
 }
 
 pub async fn launch_client(socket: &Path) -> Result<Arc<dyn Connector>, anyhow::Error> {
-    tracing::info!("waiting for  socket...");
-    wait_for_socket(socket, Duration::from_secs(5)).await?;
-    tracing::info!("Got socket...");
+    #[cfg(unix)]
+    crate::connector::spawn::wait_for_socket(socket, Duration::from_secs(5)).await?;
 
     let connector_client = GrpcConnectorClient::connect(socket).await?;
 
@@ -787,6 +808,66 @@ pub async fn grpc_connector_main<T: Connector>() -> anyhow::Result<()> {
             std::fs::write(error_dump, format!("{e:?}")).expect("Failed to write error dump!");
             tracing::error!("launch_server panicked: {:?}", e);
             bail!("launch_server panicked: {:?}", e);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{
+        io,
+        path::Path,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    use futures::{Stream, stream};
+    use tokio::{
+        io::{AsyncRead, AsyncWrite, ReadBuf},
+        net::windows::named_pipe::NamedPipeServer,
+    };
+    use tonic::transport::server::Connected;
+
+    use crate::connector::spawn::pipe;
+
+    pub(super) fn incoming(path: &Path) -> io::Result<impl Stream<Item = io::Result<PipeStream>>> {
+        let listener = pipe::listen(path, true)?;
+        let path = path.to_owned();
+        Ok(stream::try_unfold(listener, move |listener| {
+            let path = path.clone();
+            async move {
+                listener.connect().await?;
+                let next = pipe::listen(&path, false)?;
+                Ok(Some((PipeStream(listener), next)))
+            }
+        }))
+    }
+
+    pub(super) struct PipeStream(NamedPipeServer);
+
+    impl Connected for PipeStream {
+        type ConnectInfo = ();
+
+        fn connect_info(&self) {}
+    }
+
+    impl AsyncRead for PipeStream {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for PipeStream {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
         }
     }
 }
