@@ -1,0 +1,36 @@
+name: Verification Suite (Windows)
+
+on:
+  pull_request:
+
+jobs:
+  windows-go-connector:
+    name: Windows Go connector
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: autoschematic-sdk-go/go.mod
+        cache-dependency-path: autoschematic-sdk-go/go.sum
+
+    - uses: arduino/setup-protoc@v3
+      with:
+        version: "32.x"
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - name: Test and vet the Go SDK
+      working-directory: autoschematic-sdk-go
+      run: |
+        go test ./...
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        go vet ./...
+
+    - name: Test Rust core
+      run: cargo test --locked -p autoschematic-core --lib
+
+    - name: Launch a Go connector from the Rust CLI over a named pipe
+      run: cargo run --locked -p autoschematic -- --plain check-drift --connector go-dummy --path 'autoschematic-sdk-go\examples\widgets\foo.ron'

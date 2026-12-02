@@ -17,6 +17,11 @@ use tarpc::{
     tokio_util::codec::LengthDelimitedCodec,
 };
 // use tarpc::tokio_serde::formats::Bincode;
+#[cfg(windows)]
+use crate::connector::spawn::pipe;
+#[cfg(unix)]
+use crate::connector::spawn::wait_for_socket;
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tracing_subscriber::EnvFilter;
 
@@ -24,7 +29,7 @@ use crate::{
     bundle::UnbundleResponseElement,
     connector::{
         Connector, ConnectorOutbox, DocIdent, FilterResponse, GetDocResponse, GetResourceResponse, OpExecResponse,
-        PlanResponseElement, SkeletonResponse, TaskExecResponse, VirtToPhyResponse, spawn::wait_for_socket,
+        PlanResponseElement, SkeletonResponse, TaskExecResponse, VirtToPhyResponse,
     },
     diag::DiagnosticResponse,
     error::ErrorMessage,
@@ -409,11 +414,15 @@ impl Connector for TarpcConnectorClient {
 }
 
 pub async fn launch_client(socket: &Path) -> Result<Arc<dyn Connector>, anyhow::Error> {
-    tracing::info!("waiting for  socket...");
-    wait_for_socket(socket, Duration::from_secs(5)).await?;
-    tracing::info!("Got socket...");
-    let conn = UnixStream::connect(socket).await?;
-    tracing::info!("Connected to socket...");
+    #[cfg(unix)]
+    let conn = {
+        wait_for_socket(socket, Duration::from_secs(5)).await?;
+        UnixStream::connect(socket).await?
+    };
+    #[cfg(windows)]
+    let conn = tokio::time::timeout(Duration::from_secs(5), pipe::connect(socket))
+        .await
+        .with_context(|| format!("Timed out connecting to {socket:?}"))??;
     let codec_builder = LengthDelimitedCodec::builder();
 
     let transport = serde_transport::new(codec_builder.new_framed(conn), Bincode::default());
@@ -435,11 +444,21 @@ pub async fn launch_server<C: Connector>(
         connector: Arc::new(Mutex::new(connector)),
     };
 
+    #[cfg(unix)]
     let listener = UnixListener::bind(socket).context(format!("Failed to bind socket at {}", socket.display()))?;
     let codec_builder = LengthDelimitedCodec::builder();
 
+    #[cfg(windows)]
+    let mut listener = pipe::listen(socket, true)?;
+
     loop {
+        #[cfg(unix)]
         let (conn, _addr) = listener.accept().await.context("Failed to accept connection")?;
+        #[cfg(windows)]
+        let conn = {
+            listener.connect().await?;
+            std::mem::replace(&mut listener, pipe::listen(socket, false)?)
+        };
         let framed = codec_builder.new_framed(conn);
         let transport = serde_transport::new(framed, Bincode::default());
 

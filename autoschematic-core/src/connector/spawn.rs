@@ -3,7 +3,6 @@ use std::{
     fs::create_dir_all,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use crate::{
@@ -11,7 +10,7 @@ use crate::{
     connector::{ConnectorInbox, handle::ConnectorHandle},
     keystore::KeyStore,
 };
-use anyhow::{Context, bail};
+use anyhow::Context;
 use rand::{Rng, distr::Alphanumeric};
 
 #[cfg(target_os = "linux")]
@@ -47,7 +46,7 @@ pub async fn spawn_connector(
 ) -> Result<(Arc<dyn ConnectorHandle>, ConnectorInbox), anyhow::Error> {
     let (outbox, inbox) = tokio::sync::broadcast::channel(64);
 
-    create_dir_all("/tmp/autoschematic")?;
+    create_dir_all(ipc_temp_dir())?;
 
     #[cfg(target_os = "linux")]
     return Ok((
@@ -89,42 +88,62 @@ pub async fn spawn_connector(
     ));
 }
 
-pub async fn wait_for_socket(socket: &Path, timeout: Duration) -> anyhow::Result<()> {
-    let start_time = std::time::Instant::now();
+fn ipc_temp_dir() -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from("/tmp/autoschematic");
 
-    loop {
-        if std::time::Instant::now() - start_time > timeout {
-            bail!("Timed out waiting for socket after {:?}", timeout)
+    #[cfg(windows)]
+    return std::env::temp_dir().join("autoschematic");
+}
+
+#[cfg(unix)]
+pub async fn wait_for_socket(socket: &Path, timeout: std::time::Duration) -> anyhow::Result<()> {
+    tokio::time::timeout(timeout, async {
+        while !socket.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        if socket.exists() {
-            break;
+    })
+    .await
+    .with_context(|| format!("Timed out waiting for socket {socket:?} after {timeout:?}"))
+}
+
+#[cfg(windows)]
+pub(crate) mod pipe {
+    use std::{io, path::Path, time::Duration};
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+
+    pub async fn connect(path: &Path) -> io::Result<NamedPipeClient> {
+        loop {
+            match ClientOptions::new().open(path) {
+                Ok(client) => return Ok(client),
+                Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(231) => {
+                    // ERROR_PIPE_BUSY can occur while the server creates its next instance.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(err) => return Err(err),
+            }
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
 
-    Ok(())
+    pub fn listen(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create(path)
+    }
 }
 
 fn random_socket_path() -> PathBuf {
-    loop {
-        let socket_id: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
-        let socket = PathBuf::from(format!("/tmp/autoschematic/{}.sock", socket_id));
-
-        if let Ok(false) = socket.try_exists() {
-            tracing::info!("Creating socket at {:?}", socket);
-            return socket;
-        }
-    }
+    let socket_id: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
+    #[cfg(unix)]
+    let socket = ipc_temp_dir().join(format!("{socket_id}.sock"));
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(r"\\.\pipe\autoschematic-{socket_id}"));
+    tracing::info!("Creating connector endpoint at {:?}", socket);
+    socket
 }
 
 fn random_error_dump_path() -> PathBuf {
-    loop {
-        let dump_id: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
-
-        let dump = PathBuf::from(format!("/tmp/autoschematic/{}.dump", dump_id));
-
-        if let Ok(false) = dump.try_exists() {
-            return dump;
-        }
-    }
+    let dump_id: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
+    ipc_temp_dir().join(format!("{dump_id}.dump"))
 }

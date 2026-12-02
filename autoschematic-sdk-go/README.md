@@ -1,7 +1,7 @@
 # Autoschematic Go SDK
 
 Implement Autoschematic connectors in Go using the same gRPC protocol as the
-Rust, Python, and TypeScript SDKs. Requires Go 1.24 or newer and Unix sockets.
+Rust, Python, and TypeScript SDKs. Requires Go 1.24 or newer. The CLI and SDK use Unix sockets on Unix and local named pipes on Windows.
 
 Embed `autoschematic.BaseConnector` and implement `Filter`, `List`, `Get`, `Plan`,
 and `OpExec`. Start the process with `autoschematic.ConnectorMain(factory)`;
@@ -38,7 +38,7 @@ replace github.com/autoschematic-sh/autoschematic/autoschematic-sdk-go => ../../
 The launcher handles SIGINT/SIGTERM and writes startup errors to the error-dump
 path supplied by Autoschematic. RPC errors return gRPC Internal status; an empty
 Plan current/desired payload represents absence, as specified by connector.proto.
-Socket paths must be unused; existing files and sockets are never overwritten.
+The launch endpoint must be unused. On Windows the CLI generates a `\\.\pipe\autoschematic-…` name, and the Go listener grants access to the current Windows user.
 
 Run `go test -race ./...` and `go vet ./...` in this directory.
 Generated protobuf bindings are checked in. To regenerate, install
