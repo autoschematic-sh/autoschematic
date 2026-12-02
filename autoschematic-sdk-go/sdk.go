@@ -32,7 +32,7 @@ func RunConnector(factory ConnectorFactory) error {
 
 func runConnector(factory ConnectorFactory, args []string) (err error) {
 	if len(args) < 4 {
-		return fmt.Errorf("usage: <binary> <name> <prefix> <socket> <error_dump>")
+		return fmt.Errorf("usage: <binary> <name> <prefix> <endpoint> <error_dump>")
 	}
 
 	name := args[0]
@@ -61,10 +61,7 @@ func runConnector(factory ConnectorFactory, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = listener.Close()
-		_ = os.Remove(socketPath)
-	}()
+	defer listener.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
