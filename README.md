@@ -31,7 +31,7 @@ Most users can just do:
 pip install autoschematic
 ```
 
-Windows is not natively supported yet; you can use WSL as a workaround.
+On Windows, download the x86-64 ZIP from [GitHub Releases](https://github.com/autoschematic-sh/autoschematic/releases) and extract it. The archive includes the CLI and language server. Local Go connectors communicate over Windows named pipes.
 
 If you prefer to build from source, you can also run 
 ```bash
