@@ -31,6 +31,7 @@ use sysinfo::ProcessRefreshKind;
 /// This module handles unsandboxed execution of connector instances.
 pub struct UnsandboxConnectorHandle {
     client: Arc<dyn Connector>,
+    #[cfg(unix)]
     socket: PathBuf,
     error_dump: PathBuf,
     read_thread: Option<JoinHandle<()>>,
@@ -203,6 +204,7 @@ pub async fn launch_server_binary(
 
     Ok(UnsandboxConnectorHandle {
         client: Arc::new(client),
+        #[cfg(unix)]
         socket,
         error_dump,
         read_thread: None,
@@ -214,6 +216,7 @@ impl Drop for UnsandboxConnectorHandle {
     fn drop(&mut self) {
         self.child.lock().unwrap().start_kill().unwrap();
 
+        #[cfg(unix)]
         match std::fs::remove_file(&self.socket) {
             Ok(_) => {}
             Err(e) => tracing::warn!("Couldn't remove socket {:?}: {}", self.socket, e),

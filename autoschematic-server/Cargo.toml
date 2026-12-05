@@ -3,7 +3,7 @@ name = "autoschematic-server"
 description = "GitHub integrations for Autoschematic, similar to Atlantis for Terraform."
 repository = "https://github.com/autoschematic-sh/autoschematic"
 license = "AGPL-3.0"
-version = "0.14.1"
+version = "0.14.9"
 edition = "2024"
 categories = ["command-line-utilities", "development-tools", "config", "database", "filesystem"]
 keywords = ["devops", "gitops", "infrastructure", "iac", "declarative"]
@@ -16,7 +16,7 @@ name = "autoschematic-server"
 path = "src/main.rs"
 
 [dependencies]
-autoschematic-core = { path = "../autoschematic-core", version = "0.14.1", features = [
+autoschematic-core = { path = "../autoschematic-core", version = "0.14.9", features = [
     "grpc",
 ] }
 anyhow = { version = "1.0.97", features = ["backtrace"] }

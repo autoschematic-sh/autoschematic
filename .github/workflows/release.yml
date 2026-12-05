@@ -1,110 +1,68 @@
 name: Release
 
-permissions:
-  contents: write
-
 on:
   push:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  create-release:
-    name: Create Release
+  version:
+    name: Check release version
     runs-on: ubuntu-latest
     outputs:
-      upload_url: ${{ steps.create_release.outputs.upload_url }}
-      version: ${{ steps.get_version.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Get version from tag
-        id: get_version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
-      - name: Install TOML CLI
-        id: install_toml
-        run: pip install toml-cli
+      - uses: actions/checkout@v4
 
       - name: Check version alignment
+        id: version
         shell: bash
         run: |
-          set -exo pipefail
-          META_VERSION=$(cat VERSION)
+          version=$(cat VERSION)
+          test "v$version" = "$GITHUB_REF_NAME"
+          python3 - <<'PY'
+          from pathlib import Path
+          from subprocess import run
+          import tomllib
 
-          CRATE_VERSION=$(toml get --toml-path autoschematic-core/Cargo.toml package.version)
-          python scripts/version_check.py $META_VERSION $CRATE_VERSION
+          version = Path("VERSION").read_text().strip()
+          for manifest in sorted(Path(".").glob("autoschematic*/Cargo.toml")):
+              package = tomllib.loads(manifest.read_text())["package"]
+              run(["python3", "scripts/version_check.py", version, package["version"]], check=True)
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-          CRATE_VERSION=$(toml get --toml-path autoschematic-macros/Cargo.toml package.version)
-          python scripts/version_check.py $META_VERSION $CRATE_VERSION
-
-          CRATE_VERSION=$(toml get --toml-path autoschematic/Cargo.toml package.version)
-          python scripts/version_check.py $META_VERSION $CRATE_VERSION
-
-          CRATE_VERSION=$(toml get --toml-path autoschematic-lsp/Cargo.toml package.version)
-          python scripts/version_check.py $META_VERSION $CRATE_VERSION
-
-          CRATE_VERSION=$(toml get --toml-path autoschematic-server/Cargo.toml package.version)
-          python scripts/version_check.py $META_VERSION $CRATE_VERSION
-
-          python scripts/version_check.py $META_VERSION ${{ steps.get_version.outputs.version }}
-
-      - name: Generate changelog
-        id: changelog
-        run: |
-          if [ -f CHANGELOG.md ]; then
-            # Extract changelog for this version
-            awk '/^## \['"${{ steps.get_version.outputs.version }}"'\]/{flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md > release_notes.md
-          else
-            echo "Release ${{ steps.get_version.outputs.version }}" > release_notes.md
-          fi
-
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.ref }}
-          release_name: Release ${{ steps.get_version.outputs.version }}
-          body_path: release_notes.md
-          draft: false
-          prerelease: ${{ contains(steps.get_version.outputs.version, '-') }}
-
-  build-and-upload:
-    name: Build and Upload Assets
-    needs: create-release
-    permissions:
-      contents: write
-      id-token: write
+  build:
+    name: Build ${{ matrix.target }}
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            asset_name: autoschematic-${{ needs.create-release.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz
-            lsp_asset_name: autoschematic-lsp-${{ needs.create-release.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz
-          # - os: windows-latest
-          #   target: x86_64-pc-windows-msvc
-          #   asset_name: autoschematic-${{ needs.create-release.outputs.version }}-windows-x86_64.zip
+            extension: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            asset_name: autoschematic-${{ needs.create-release.outputs.version }}-x86_64-apple-darwin.tar.gz
-            lsp_asset_name: autoschematic-lsp-${{ needs.create-release.outputs.version }}-x86_64-apple-darwin.tar.gz
-
+            extension: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            asset_name: autoschematic-${{ needs.create-release.outputs.version }}-aarch64-apple-darwin.tar.gz
-            lsp_asset_name: autoschematic-lsp-${{ needs.create-release.outputs.version }}-aarch64-apple-darwin.tar.gz
-
+            extension: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            extension: zip
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: autoschematic-${{ needs.version.outputs.version }}-${{ matrix.target }}.${{ matrix.extension }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
@@ -127,63 +85,100 @@ jobs:
             target
           key: ${{ matrix.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      # - name: Install OpenSSL + pkg-config
-      #   if: matrix.os == 'macos-latest'
-      #   run: |
-      #     brew update
-      #     brew install openssl@3 pkg-config
-      #     echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-      #     echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
-
       - name: Build release binaries
-        run: |
-          cargo build --release --target ${{ matrix.target }} --bin autoschematic
-          cargo build --release --target ${{ matrix.target }} --bin autoschematic-lsp
+        run: cargo build --locked --release --target ${{ matrix.target }} --bin autoschematic --bin autoschematic-lsp
 
       - name: Create archive (Unix)
-        if: matrix.os != 'windows-latest'
+        if: runner.os != 'Windows'
         run: |
-          mkdir -p release
-          cp target/${{ matrix.target }}/release/autoschematic release/
-          cp target/${{ matrix.target }}/release/autoschematic-lsp release/
-          cp README.md LICENSE release/
-          cd release
-          tar -czf ../${{ matrix.asset_name }} *
+          tar -czf "$ARCHIVE" README.md LICENSE -C "target/$TARGET/release" autoschematic autoschematic-lsp
 
       - name: Create archive (Windows)
-        if: matrix.os == 'windows-latest'
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          mkdir release
-          cp target/${{ matrix.target }}/release/autoschematic.exe release/
-          cp target/${{ matrix.target }}/release/autoschematic-lsp.exe release/
-          cp README.md,LICENSE release/
-          Compress-Archive -Path release/* -DestinationPath ${{ matrix.asset_name }}
+          New-Item -ItemType Directory -Path release
+          Copy-Item "target/$env:TARGET/release/autoschematic.exe", "target/$env:TARGET/release/autoschematic-lsp.exe", README.md, LICENSE -Destination release/
+          Compress-Archive -Path release/* -DestinationPath $env:ARCHIVE
 
-      - name: Upload Release Asset
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Store release archive
+        uses: actions/upload-artifact@v4
         with:
-          upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: ${{ matrix.asset_name }}
-          asset_name: ${{ matrix.asset_name }}
-          asset_content_type: application/octet-stream
+          name: binary-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
 
-      - name: Build & upload Python binary wheels
+  publish-github:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          pip install twine
-          bash scripts/build_pip_wheels.sh ${{ matrix.target }} target/${{ matrix.target }}/release/autoschematic
+          notes=(--generate-notes)
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v version="${GITHUB_REF_NAME#v}" '
+              /^## \[/ { active = index($0, "## [" version "]") == 1; next }
+              active { print }
+            ' CHANGELOG.md > release_notes.md
+            if [[ -s release_notes.md ]]; then
+              notes=(--notes-file release_notes.md)
+            fi
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Release ${GITHUB_REF_NAME#v}" "${notes[@]}" release-assets/*
+
+  publish-python:
+    name: Publish Python wheels
+    needs: [version, publish-github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build and upload Python binary wheels
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          for archive in release-assets/*.tar.gz; do
+            target=${archive#release-assets/autoschematic-$VERSION-}
+            target=${target%.tar.gz}
+            mkdir -p "wheel-bin/$target"
+            tar -xzf "$archive" -C "wheel-bin/$target" autoschematic autoschematic-lsp
+            bash scripts/build_pip_wheels.sh "$target" "wheel-bin/$target/autoschematic"
+          done
+          python3 -m venv "$RUNNER_TEMP/release-python"
+          source "$RUNNER_TEMP/release-python/bin/activate"
+          python -m pip install twine
           bash scripts/publish_pip.sh
 
   publish-crates:
-    name: Publish to Crates.io
-    needs: build-and-upload
+    name: Publish to crates.io
+    needs: publish-github
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - uses: actions/checkout@v4
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
@@ -195,35 +190,16 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ubuntu-latest-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::warning::CARGO_REGISTRY_TOKEN is unavailable. Skipping crates.io publishing."
+            exit 0
+          fi
 
-      - name: Fetch main...
-        run: git fetch origin main
-
-      - name: Publish autoschematic-macros
-        run: 
-          bash scripts/publish_crate_if_changed.sh autoschematic-macros "${{ secrets.CARGO_REGISTRY_TOKEN }}"
-
-      - name: Publish autoschematic-core
-        run: 
-          bash scripts/publish_crate_if_changed.sh autoschematic-core "${{ secrets.CARGO_REGISTRY_TOKEN }}"
-
-      - name: Publish autoschematic
-        run:
-          bash scripts/publish_crate_if_changed.sh autoschematic "${{ secrets.CARGO_REGISTRY_TOKEN }}"
-
-      - name: Publish autoschematic-server
-        run: 
-          bash scripts/publish_crate_if_changed.sh autoschematic-server "${{ secrets.CARGO_REGISTRY_TOKEN }}"
-
-      - name: Publish autoschematic-lsp
-        run: 
-          bash scripts/publish_crate_if_changed.sh autoschematic-lsp "${{ secrets.CARGO_REGISTRY_TOKEN }}"
-
+          for crate in autoschematic-macros autoschematic-core autoschematic autoschematic-server autoschematic-lsp; do
+            bash scripts/publish_crate_if_changed.sh "$crate"
+          done
