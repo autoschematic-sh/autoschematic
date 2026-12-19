@@ -19,11 +19,28 @@ DIST_DIR="dist"
 
 # Map Rust target triples to Python platform tags.
 case "$RUST_TARGET" in
-    x86_64-unknown-linux-gnu)
-        PLATFORM_TAG="manylinux_2_17_x86_64.manylinux2014_x86_64"
-        ;;
-    aarch64-unknown-linux-gnu)
-        PLATFORM_TAG="manylinux_2_17_aarch64.manylinux2014_aarch64"
+    x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu)
+        # The wheel ships both executables. Weak glibc references are optional.
+        PLATFORM_TAG=$(LC_ALL=C python3 - "${RUST_TARGET%%-*}" "$BINARY_PATH" "$BINARY_PATH-lsp" <<'PY'
+import re
+import subprocess
+import sys
+
+arch, *binaries = sys.argv[1:]
+minimum = (2, 17)
+for binary in binaries:
+    info = subprocess.check_output(["readelf", "--wide", "--version-info", binary], text=True)
+    versions = re.findall(r"Name:\s+GLIBC_(\d+)\.(\d+)(?:\.\d+)?\s+Flags:\s+none\b", info)
+    if not versions:
+        sys.exit(f"Cannot determine the required glibc version for {binary}")
+    minimum = max(minimum, max((int(major), int(minor)) for major, minor in versions))
+
+tag = f"manylinux_{minimum[0]}_{minimum[1]}_{arch}"
+if minimum == (2, 17):
+    tag += f".manylinux2014_{arch}"
+print(tag)
+PY
+)
         ;;
     x86_64-apple-darwin)
         PLATFORM_TAG="macosx_10_12_x86_64"
