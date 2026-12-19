@@ -18,7 +18,7 @@ use octocrab::{
     },
 };
 use secrecy::{ExposeSecret, SecretBox};
-use tempdir::TempDir;
+use tempfile::TempDir;
 use tokio::{pin, sync::Mutex};
 
 use crate::{
@@ -203,7 +203,7 @@ impl ChangeSet {
             });
         }
 
-        let temp_dir = TempDir::new("autoschematic")?;
+        let temp_dir = tempfile::Builder::new().prefix("autoschematic").tempdir()?;
 
         let objects = sort_objects_by_apply_order(&objects);
 

@@ -64,6 +64,10 @@ jobs:
         cache-bin: false
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
+    - name: Test Linux wheel tags
+      if: runner.os == 'Linux' && matrix.rust == 'stable'
+      run: python3 scripts/test_pip_wheels.py
+
     - name: Check formatting
       run: cargo fmt --all -- --check
 

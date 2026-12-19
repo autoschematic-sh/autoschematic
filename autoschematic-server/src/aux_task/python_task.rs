@@ -18,7 +18,7 @@ use pyo3::{
 use rand::{distr::Alphanumeric, Rng};
 use regex::Regex;
 use secrecy::SecretBox;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 use crate::{
     chwd::ChangeWorkingDirectory,
@@ -189,7 +189,7 @@ impl Task for PythonTask {
             owner: owner.into(),
             repo: repo.into(),
             prefix: prefix.into(),
-            temp_dir: TempDir::new("autoschematic_task")?,
+            temp_dir: tempfile::Builder::new().prefix("autoschematic_task").tempdir()?,
             class_name: class_name.into(),
             object: instance,
             token,

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use octocrab::{Octocrab, models::InstallationId};
 use regex::Regex;
 use secrecy::SecretBox;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 // mod fuzz_test;
 // mod util;
@@ -70,7 +70,9 @@ impl Task for PullRequestByTask {
             prefix: prefix.into(),
             task_addr: PathBuf::from(&caps["path"]),
             task_state: None,
-            temp_dir: TempDir::new("autoschematic_pull_request_by_task")?,
+            temp_dir: tempfile::Builder::new()
+                .prefix("autoschematic_pull_request_by_task")
+                .tempdir()?,
             token,
             client,
             inbox,

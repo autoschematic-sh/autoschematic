@@ -1,6 +1,6 @@
 # Autoschematic Go SDK
 
-Build Autoschematic connectors in Go. The SDK requires Go 1.24 or newer and
+Build Autoschematic connectors in Go. The SDK requires Go 1.25 or newer and
 serves gRPC over Unix sockets on Unix and named pipes on Windows.
 
 ## Run a connector from GitHub

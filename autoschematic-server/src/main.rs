@@ -93,7 +93,7 @@ async fn async_main() -> anyhow::Result<()> {
         .init();
 
     // Install crypto provider for TLS
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");
 

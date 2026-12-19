@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import * as child_process from 'child_process';
+import * as childProcess from 'child_process';
 import * as util from 'util';
 import * as connectorView from './connectorView';
 import { ExecuteCommandRequest, LanguageClient, LanguageClientOptions, LSPErrorCodes, RevealOutputChannelOn, ServerOptions, TransportKind } from 'vscode-languageclient/node';
@@ -88,7 +88,7 @@ async function handleRenameConfirm(oldPath: string, newPath: string, client: Lan
  * @returns Promise<boolean> True if the command exists, false otherwise
  */
 async function commandExists(command: string): Promise<boolean> {
-	const exec = util.promisify(child_process.exec);
+	const exec = util.promisify(childProcess.exec);
 
 	try {
 		const checkCommand = process.platform === 'win32'

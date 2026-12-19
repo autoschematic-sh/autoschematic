@@ -22,7 +22,7 @@ autoschematic-macros = { path = "../autoschematic-macros", version = "0.14.0", f
 anyhow = "1.0.95"
 async-trait = "0.1.86"
 serde = { version = "1.0.217", features = ["derive"] }
-tarpc = { version = "0.37.0", features = [
+tarpc = { version = "0.38.0", features = [
     "serde-transport-bincode",
     "serde-transport-json",
 ] }
