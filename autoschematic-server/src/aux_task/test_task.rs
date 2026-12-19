@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use octocrab::{Octocrab, models::InstallationId};
 use regex::Regex;
 use secrecy::SecretBox;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 mod fuzz_test;
 mod util;
@@ -72,7 +72,7 @@ impl Task for TestTask {
             repo: repo.into(),
             prefix: prefix.into(),
             test_type,
-            temp_dir: TempDir::new("autoschematic_task")?,
+            temp_dir: tempfile::Builder::new().prefix("autoschematic_task").tempdir()?,
             token,
             client,
             inbox,
