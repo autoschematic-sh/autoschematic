@@ -5,6 +5,18 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  OPENSSL_NO_VENDOR: 1
+
 jobs:
   verify:
     name: Run Verification Suite (Ubuntu Noble)
@@ -19,34 +31,12 @@ jobs:
 
     steps:
       - name: Install Dependencies
-        run: apt-get update && apt-get install -y protobuf-compiler build-essential curl nodejs pkg-config libssl-dev git
+        run: apt-get update && apt-get install -y protobuf-compiler build-essential curl nodejs pkg-config libssl-dev git zstd
 
       - name: Checkout autoschematic
         uses: actions/checkout@v4
         with:
           path: autoschematic
+          persist-credentials: false
 
-      - name: Checkout verification suite
-        uses: actions/checkout@v4
-        with:
-          repository: autoschematic-sh/autoschematic-verification-suite
-          path: autoschematic-verification-suite
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Autoschematic
-        working-directory: autoschematic
-        run: |
-          cargo install --path autoschematic
-
-      - name: Install Scoreboard Connector
-        working-directory: autoschematic-verification-suite
-        run: |
-          cargo install --path autoschematic-connector-scoreboard-dummy
-
-      - name: Run verification suite
-        working-directory: autoschematic-verification-suite
-        run: |
-          bash run_suite.sh
+      - uses: ./autoschematic/.github/actions/verify

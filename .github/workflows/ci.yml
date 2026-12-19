@@ -2,10 +2,30 @@ name: CI
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  # PR caches are private to their merge ref. Seed reusable caches on main.
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - Cargo.lock
+      - autoschematic-sdk-go/go.mod
+      - autoschematic-sdk-go/go.sum
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  OPENSSL_NO_VENDOR: 1
   RUST_BACKTRACE: 1
 
 jobs:
@@ -37,36 +57,37 @@ jobs:
         toolchain: ${{ matrix.rust }}
         components: rustfmt, clippy
 
-    - name: Install Go
-      uses: actions/setup-go@v5
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        go-version-file: autoschematic-sdk-go/go.mod
-
-    - name: Cache cargo registry
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-
+        key: ${{ matrix.rust }}
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Check formatting
       run: cargo fmt --all -- --check
 
     - name: Run clippy
-      run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
     - name: Build workspace
-      run: cargo build --workspace --all-features
+      run: cargo build --locked --workspace --all-features
 
-    - name: Run tests
-      run: cargo test --workspace --all-features
+    - name: Run tests including doctests
+      run: cargo test --locked --workspace --all-features
 
-    - name: Run doc tests
-      run: cargo test --workspace --doc
+  go:
+    name: Go SDK
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: autoschematic-sdk-go/go.mod
+        cache-dependency-path: autoschematic-sdk-go/go.sum
 
     - name: Check Go formatting
       run: test -z "$(gofmt -l autoschematic-sdk-go)"

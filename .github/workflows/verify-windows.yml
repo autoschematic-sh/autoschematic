@@ -2,6 +2,26 @@ name: Verification Suite (Windows)
 
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - Cargo.lock
+      - autoschematic-sdk-go/go.mod
+      - autoschematic-sdk-go/go.sum
+      - .github/workflows/verify-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
 
 jobs:
   windows-go-connector:
@@ -21,6 +41,12 @@ jobs:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
 
     - uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Test and vet the Go SDK
       working-directory: autoschematic-sdk-go
