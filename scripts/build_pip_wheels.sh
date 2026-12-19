@@ -62,7 +62,7 @@ DATA_DIR="autoschematic-${VERSION}.data"
 DIST_INFO="autoschematic-${VERSION}.dist-info"
 
 TMPDIR="$(mktemp -d)"
-# trap 'rm -rf "$TMPDIR"' EXIT
+trap 'rm -rf "$TMPDIR"' EXIT
 
 # --- Binary in data/scripts ---
 mkdir -p "$TMPDIR/${DATA_DIR}/scripts"
