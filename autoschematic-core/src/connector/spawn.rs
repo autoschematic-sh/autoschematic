@@ -3,12 +3,15 @@ use std::{
     fs::create_dir_all,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use crate::{
-    config::Spec,
-    connector::{ConnectorInbox, handle::ConnectorHandle},
+    config::{Protocol, Spec},
+    connector::{Connector, ConnectorInbox, handle::ConnectorHandle},
+    grpc_bridge,
     keystore::KeyStore,
+    tarpc_bridge,
 };
 use anyhow::Context;
 use rand::{Rng, distr::Alphanumeric};
@@ -96,11 +99,22 @@ fn ipc_temp_dir() -> PathBuf {
     return std::env::temp_dir().join("autoschematic");
 }
 
+async fn launch_client(spec: &Spec, socket: &Path) -> anyhow::Result<Arc<dyn Connector>> {
+    match spec.protocol() {
+        Protocol::Tarpc => tarpc_bridge::launch_client(socket).await,
+        // A cold Go cache can require downloading modules and compiling the connector.
+        Protocol::Grpc if matches!(spec, Spec::GoLocal { .. } | Spec::GoRemote { .. }) => {
+            grpc_bridge::launch_client_with_timeout(socket, Duration::from_secs(300)).await
+        }
+        Protocol::Grpc => grpc_bridge::launch_client(socket).await,
+    }
+}
+
 #[cfg(unix)]
-pub async fn wait_for_socket(socket: &Path, timeout: std::time::Duration) -> anyhow::Result<()> {
+pub async fn wait_for_socket(socket: &Path, timeout: Duration) -> anyhow::Result<()> {
     tokio::time::timeout(timeout, async {
         while !socket.exists() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -146,4 +160,93 @@ fn random_socket_path() -> PathBuf {
 fn random_error_dump_path() -> PathBuf {
     let dump_id: String = rand::rng().sample_iter(&Alphanumeric).take(20).map(char::from).collect();
     ipc_temp_dir().join(format!("{dump_id}.dump"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connector::{ConnectorOutbox, FilterResponse, GetResourceResponse, OpExecResponse, PlanResponseElement};
+    use async_trait::async_trait;
+
+    struct TestConnector(String);
+
+    #[async_trait]
+    impl Connector for TestConnector {
+        async fn new(name: &str, _: &Path, _: ConnectorOutbox) -> anyhow::Result<Arc<dyn Connector>> {
+            Ok(Arc::new(Self(name.to_owned())))
+        }
+
+        async fn init(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn version(&self) -> anyhow::Result<String> {
+            Ok(self.0.clone())
+        }
+
+        async fn filter(&self, _: &Path) -> anyhow::Result<FilterResponse> {
+            unimplemented!()
+        }
+
+        async fn list(&self, _: &Path) -> anyhow::Result<Vec<PathBuf>> {
+            unimplemented!()
+        }
+
+        async fn get(&self, _: &Path) -> anyhow::Result<Option<GetResourceResponse>> {
+            unimplemented!()
+        }
+
+        async fn plan(&self, _: &Path, _: Option<Vec<u8>>, _: Option<Vec<u8>>) -> anyhow::Result<Vec<PlanResponseElement>> {
+            unimplemented!()
+        }
+
+        async fn op_exec(&self, _: &Path, _: &str) -> anyhow::Result<OpExecResponse> {
+            unimplemented!()
+        }
+    }
+
+    async fn round_trip(protocol: Protocol) -> anyhow::Result<()> {
+        create_dir_all(ipc_temp_dir())?;
+        let endpoint = random_socket_path();
+        let server_endpoint = endpoint.clone();
+        let spec = Spec::Binary {
+            path: PathBuf::new(),
+            protocol: protocol.clone(),
+        };
+        let server = tokio::spawn(async move {
+            let (outbox, _) = tokio::sync::broadcast::channel(1);
+            let prefix = Path::new(".");
+            match protocol {
+                Protocol::Tarpc => tarpc_bridge::launch_server::<TestConnector>("test", prefix, &server_endpoint, outbox).await,
+                Protocol::Grpc => grpc_bridge::launch_server::<TestConnector>("test", prefix, &server_endpoint, outbox).await,
+            }
+        });
+
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let client = launch_client(&spec, &endpoint).await?;
+            client.init().await?;
+            anyhow::ensure!(client.version().await? == "test", "unexpected connector version");
+            Ok(())
+        })
+        .await;
+
+        server.abort();
+        let server_result = server.await;
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(endpoint);
+        if let Ok(server_result) = server_result {
+            server_result?;
+        }
+        result?
+    }
+
+    #[tokio::test]
+    async fn tarpc_round_trip_over_local_transport() -> anyhow::Result<()> {
+        round_trip(Protocol::Tarpc).await
+    }
+
+    #[tokio::test]
+    async fn grpc_round_trip_over_local_transport() -> anyhow::Result<()> {
+        round_trip(Protocol::Grpc).await
+    }
 }

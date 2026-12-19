@@ -5,7 +5,7 @@ on:
 
 jobs:
   windows-go-connector:
-    name: Windows Go connector
+    name: Windows connector transports
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         go vet ./...
 
-    - name: Test Rust core
+    - name: Test Rust core, including tarpc and gRPC named-pipe round trips
       run: cargo test --locked -p autoschematic-core --lib
 
     - name: Launch a Go connector from the Rust CLI over a named pipe

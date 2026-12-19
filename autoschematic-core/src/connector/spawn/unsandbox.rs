@@ -13,12 +13,10 @@ use crate::{
         Connector, ConnectorOutbox, DocIdent, FilterResponse, GetDocResponse, GetResourceResponse, OpExecResponse,
         PlanResponseElement, SkeletonResponse, TaskExecResponse, VirtToPhyResponse,
         handle::{ConnectorHandle, ConnectorHandleStatus},
-        spawn::{random_error_dump_path, random_socket_path},
+        spawn::{launch_client, random_error_dump_path, random_socket_path},
     },
     diag::DiagnosticResponse,
-    grpc_bridge,
     keystore::KeyStore,
-    tarpc_bridge::{self},
     util::{passthrough_env_from_env, passthrough_secrets_from_env},
 };
 use anyhow::bail;
@@ -191,13 +189,22 @@ pub async fn launch_server_binary(
         command.wrap(JobObject);
     }
 
-    let child = command.spawn()?;
+    let mut child = command.spawn()?;
 
     tracing::info!("Launching client at {:?}", socket);
 
-    let client = match spec.protocol() {
-        crate::config::Protocol::Tarpc => tarpc_bridge::launch_client(&socket).await?,
-        crate::config::Protocol::Grpc => grpc_bridge::launch_client(&socket).await?,
+    let client = tokio::select! {
+        result = launch_client(spec, &socket) => result,
+        status = child.wait() => status.map_err(anyhow::Error::from).and_then(|status| {
+            bail!("Connector {shortname} exited before opening its endpoint ({status})")
+        }),
+    };
+    let client = match client {
+        Ok(client) => client,
+        Err(err) => {
+            let _ = child.start_kill();
+            return Err(err);
+        }
     };
 
     tracing::info!("Launched client.");

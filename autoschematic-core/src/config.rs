@@ -148,6 +148,11 @@ pub enum Spec {
         #[serde(default)]
         root: Option<PathBuf>,
     },
+    GoRemote {
+        package: String,
+        #[serde(default)]
+        go: Option<PathBuf>,
+    },
     PythonLocal {
         path: PathBuf,
     },
@@ -167,7 +172,7 @@ impl Spec {
             Spec::CargoLocal { protocol, .. } => protocol.clone(),
             Spec::Pip { protocol, .. } => protocol.clone(),
             Spec::TypescriptLocal { .. } => Protocol::Grpc,
-            Spec::GoLocal { .. } => Protocol::Grpc,
+            Spec::GoLocal { .. } | Spec::GoRemote { .. } => Protocol::Grpc,
             Spec::PythonLocal { .. } => Protocol::Grpc,
         }
     }
@@ -325,6 +330,17 @@ impl Spec {
 
                 Ok(SpecCommand { binary, args })
             }
+            Spec::GoRemote { package, go } => {
+                let (path, version) = package.split_once('@').unwrap_or((package, "latest"));
+                if path.is_empty() || path.starts_with(['-', '.', '/', '\\']) || version.is_empty() {
+                    bail!("GoRemote requires a Go import path with an optional @version, got {package:?}");
+                }
+
+                Ok(SpecCommand {
+                    binary: go.clone().unwrap_or_else(|| PathBuf::from("go")),
+                    args: vec!["run".into(), format!("{path}@{version}")],
+                })
+            }
             Spec::Pip {
                 name, binary, module, ..
             } => {
@@ -433,7 +449,7 @@ impl AutoschematicConfig {
 }
 
 #[cfg(test)]
-mod go_local_tests {
+mod go_tests {
     use super::*;
 
     #[test]
@@ -466,5 +482,38 @@ mod go_local_tests {
             root: None,
         };
         assert!(missing.command().is_err());
+    }
+
+    #[test]
+    fn go_remote_preserves_version_and_uses_grpc() {
+        let spec: Spec = crate::util::RON
+            .from_str(r#"GoRemote(package: "github.com/example/connectors/cmd/widget@v1.2.3")"#)
+            .unwrap();
+        assert_eq!(spec.protocol(), Protocol::Grpc);
+        assert!(spec.pre_command().unwrap().is_none());
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("go"));
+        assert_eq!(command.args, ["run", "github.com/example/connectors/cmd/widget@v1.2.3"]);
+    }
+
+    #[test]
+    fn go_remote_defaults_to_latest_and_accepts_a_custom_go() {
+        let spec: Spec = crate::util::RON
+            .from_str(r#"GoRemote(package: "github.com/example/connector", go: "custom-go")"#)
+            .unwrap();
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("custom-go"));
+        assert_eq!(command.args, ["run", "github.com/example/connector@latest"]);
+    }
+
+    #[test]
+    fn go_remote_rejects_incomplete_references_and_flags() {
+        for package in ["", "./connector", "github.com/example/connector@", "-exec=other"] {
+            let spec = Spec::GoRemote {
+                package: package.into(),
+                go: None,
+            };
+            assert!(spec.command().is_err(), "accepted {package:?}");
+        }
     }
 }

@@ -31,7 +31,9 @@ Most users can just do:
 pip install autoschematic
 ```
 
-On Windows, download the x86-64 ZIP from [GitHub Releases](https://github.com/autoschematic-sh/autoschematic/releases) and extract it. The archive includes the CLI and language server. Local Go connectors communicate over Windows named pipes.
+On Windows, download and extract the x86-64 ZIP for the CLI and language server. [GitHub Releases](https://github.com/autoschematic-sh/autoschematic/releases)
+
+Windows named pipes support Rust connectors using tarpc or gRPC and Go connectors using gRPC. The Python and TypeScript SDKs currently require Unix sockets. To run a Go connector from a GitHub package reference, use `GoRemote`. [Go connector configuration](autoschematic-sdk-go/README.md#run-a-connector-from-github)
 
 If you prefer to build from source, you can also run 
 ```bash

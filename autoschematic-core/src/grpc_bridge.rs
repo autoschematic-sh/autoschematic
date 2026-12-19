@@ -384,8 +384,13 @@ pub struct GrpcConnectorClient {
 
 impl GrpcConnectorClient {
     pub async fn connect(socket: &Path) -> Result<Self> {
+        Self::connect_with_timeout(socket, Duration::from_secs(5)).await
+    }
+
+    async fn connect_with_timeout(socket: &Path, timeout: Duration) -> Result<Self> {
         #[cfg(unix)]
         let channel = Endpoint::try_from(format!("unix://{}", socket.display()))?
+            .connect_timeout(timeout)
             .connect()
             .await
             .context("gRPC dial failed")?;
@@ -393,7 +398,7 @@ impl GrpcConnectorClient {
         let channel = {
             let path = socket.to_owned();
             Endpoint::from_static("http://localhost")
-                .connect_timeout(Duration::from_secs(5))
+                .connect_timeout(timeout)
                 .connect_with_connector(tower::service_fn(move |_| {
                     let path = path.clone();
                     async move {
@@ -765,10 +770,14 @@ impl Connector for GrpcConnectorClient {
 }
 
 pub async fn launch_client(socket: &Path) -> Result<Arc<dyn Connector>, anyhow::Error> {
-    #[cfg(unix)]
-    crate::connector::spawn::wait_for_socket(socket, Duration::from_secs(5)).await?;
+    launch_client_with_timeout(socket, Duration::from_secs(5)).await
+}
 
-    let connector_client = GrpcConnectorClient::connect(socket).await?;
+pub(crate) async fn launch_client_with_timeout(socket: &Path, timeout: Duration) -> Result<Arc<dyn Connector>> {
+    #[cfg(unix)]
+    crate::connector::spawn::wait_for_socket(socket, timeout).await?;
+
+    let connector_client = GrpcConnectorClient::connect_with_timeout(socket, timeout).await?;
 
     Ok(Arc::new(connector_client) as Arc<dyn Connector>)
 }
