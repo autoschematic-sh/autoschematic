@@ -226,6 +226,8 @@ pub mod handle;
 pub mod shutdown;
 pub mod spawn;
 pub mod task_registry;
+#[cfg(test)]
+pub(crate) mod test_connector;
 
 #[bitmask_enum::bitmask(u32)]
 #[derive(Serialize, Deserialize)]

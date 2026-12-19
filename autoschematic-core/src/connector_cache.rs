@@ -33,8 +33,8 @@ pub enum InitStatus {
 
 #[derive(Debug, Serialize)]
 pub struct TopResponse {
-    handle_status: ConnectorHandleStatus,
-    init_status: InitStatus,
+    pub handle_status: ConnectorHandleStatus,
+    pub init_status: InitStatus,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
@@ -162,22 +162,11 @@ impl ConnectorCache {
             };
 
             if need_init {
-                self.init_status.insert(key.clone(), InitStatus::Initializing);
-                if let Err(e) = connector.init().await {
-                    tracing::error!(
-                        "In prefix {}: failed to init connector {}: {:#?}",
-                        prefix,
-                        connector_def.shortname,
-                        e
-                    );
-
-                    self.init_status.insert(key.clone(), InitStatus::Error(format!("{:#?}", e)));
-                } else {
-                    self.init_status.insert(key.clone(), InitStatus::Running);
-                }
+                // Keep the handle available for offline operations even if initialization fails.
+                let _ = self.initialize(&key, connector.as_ref()).await;
             }
 
-            Ok((connector.clone(), inbox.resubscribe()))
+            Ok((connector, inbox))
         } else {
             self.init_status.insert(key.clone(), InitStatus::Spawning);
             // In order for the first process that invokes connector_init to receive the earliest messages from the inbox,
@@ -190,18 +179,9 @@ impl ConnectorCache {
             check_connector_host_version_match(&connector_def.shortname, &connector).await?;
 
             if do_init {
-                self.init_status.insert(key.clone(), InitStatus::Initializing);
-                if let Err(e) = connector.init().await {
-                    tracing::error!(
-                        "In prefix {}: failed to init connector {}: {:#?}",
-                        prefix,
-                        connector_def.shortname,
-                        e
-                    );
-                    self.init_status.insert(key.clone(), InitStatus::Error(format!("{:#?}", e)));
-                } else {
-                    self.init_status.insert(key.clone(), InitStatus::Running);
-                }
+                let _ = self.initialize(&key, connector.as_ref()).await;
+            } else {
+                self.init_status.insert(key.clone(), InitStatus::Offline);
             }
 
             let connector_arc = Arc::new(connector);
@@ -210,7 +190,25 @@ impl ConnectorCache {
 
             Ok((connector_arc, inbox))
         }
-        // }
+    }
+
+    async fn initialize(&self, key: &ConnectorCacheKey, connector: &dyn ConnectorHandle) -> anyhow::Result<()> {
+        self.init_status.insert(key.clone(), InitStatus::Initializing);
+        let result = connector.init().await;
+        self.filter_cache.remove(key);
+        let status = match &result {
+            Ok(()) => InitStatus::Running,
+            Err(err) => {
+                tracing::error!(
+                    "In prefix {}: failed to init connector {}: {err:#}",
+                    key.prefix.display(),
+                    key.shortname
+                );
+                InitStatus::Error(format!("{err:#?}"))
+            }
+        };
+        self.init_status.insert(key.clone(), status);
+        result
     }
 
     pub async fn init_connector(&self, name: &str, prefix: &Path) -> Option<anyhow::Result<()>> {
@@ -219,13 +217,8 @@ impl ConnectorCache {
             prefix: prefix.into(),
         };
 
-        if let Some(entry) = self.cache.get(&key) {
-            let (connector, _inbox) = &*entry;
-            self.clear_filter_cache(name, prefix).await;
-            Some(connector.init().await)
-        } else {
-            None
-        }
+        let connector = self.cache.get(&key)?.0.clone();
+        Some(self.initialize(&key, connector.as_ref()).await)
     }
 
     /// Since Connector::filter() must be a static function by contract,
@@ -296,7 +289,51 @@ impl ConnectorCache {
         joinset.join_all().await;
 
         self.cache.clear();
+        self.init_status.clear();
         self.filter_cache.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connector::test_connector::TestConnector;
+
+    #[tokio::test]
+    async fn explicit_init_updates_status_and_invalidates_cached_filters() {
+        let cache = ConnectorCache::default();
+        let key = ConnectorCacheKey {
+            prefix: "dev".into(),
+            shortname: "test".into(),
+        };
+        for fail_init in [true, false] {
+            let connector = TestConnector {
+                name: key.shortname.clone(),
+                fail_init,
+            };
+            cache
+                .cache
+                .insert(key.clone(), (Arc::new(connector), tokio::sync::broadcast::channel(1).1));
+            cache
+                .filter_cached(&key.shortname, &key.prefix, Path::new("widget"))
+                .await
+                .unwrap();
+            assert!(cache.filter_cache.contains_key(&key));
+
+            let result = cache.init_connector(&key.shortname, &key.prefix).await.unwrap();
+            assert_eq!(result.is_err(), fail_init);
+            assert!(!cache.filter_cache.contains_key(&key));
+            let top = cache.top().await;
+            assert!(matches!(top[&key].handle_status, ConnectorHandleStatus::Alive { .. }));
+            if fail_init {
+                assert!(matches!(top[&key].init_status, InitStatus::Error(_)));
+            } else {
+                assert!(matches!(top[&key].init_status, InitStatus::Running));
+            }
+        }
+        cache.clear().await;
+        assert!(cache.init_status.is_empty());
+        assert!(cache.top().await.is_empty());
     }
 }
 

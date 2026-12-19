@@ -165,45 +165,7 @@ fn random_error_dump_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::{ConnectorOutbox, FilterResponse, GetResourceResponse, OpExecResponse, PlanResponseElement};
-    use async_trait::async_trait;
-
-    struct TestConnector(String);
-
-    #[async_trait]
-    impl Connector for TestConnector {
-        async fn new(name: &str, _: &Path, _: ConnectorOutbox) -> anyhow::Result<Arc<dyn Connector>> {
-            Ok(Arc::new(Self(name.to_owned())))
-        }
-
-        async fn init(&self) -> anyhow::Result<()> {
-            Ok(())
-        }
-
-        async fn version(&self) -> anyhow::Result<String> {
-            Ok(self.0.clone())
-        }
-
-        async fn filter(&self, _: &Path) -> anyhow::Result<FilterResponse> {
-            unimplemented!()
-        }
-
-        async fn list(&self, _: &Path) -> anyhow::Result<Vec<PathBuf>> {
-            unimplemented!()
-        }
-
-        async fn get(&self, _: &Path) -> anyhow::Result<Option<GetResourceResponse>> {
-            unimplemented!()
-        }
-
-        async fn plan(&self, _: &Path, _: Option<Vec<u8>>, _: Option<Vec<u8>>) -> anyhow::Result<Vec<PlanResponseElement>> {
-            unimplemented!()
-        }
-
-        async fn op_exec(&self, _: &Path, _: &str) -> anyhow::Result<OpExecResponse> {
-            unimplemented!()
-        }
-    }
+    use crate::connector::test_connector::TestConnector;
 
     async fn round_trip(protocol: Protocol) -> anyhow::Result<()> {
         create_dir_all(ipc_temp_dir())?;
