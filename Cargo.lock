@@ -508,7 +508,7 @@ checksum = "ace50bade8e6234aa140d9a2f552bbee1db4d353f69b8217bc503490fc1a9f26"
 
 [[package]]
 name = "autoschematic"
-version = "0.14.9"
+version = "0.14.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "autoschematic-core"
-version = "0.14.9"
+version = "0.14.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "autoschematic-lsp"
-version = "0.14.9"
+version = "0.14.10"
 dependencies = [
  "anyhow",
  "autoschematic-core",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "autoschematic-server"
-version = "0.14.9"
+version = "0.14.10"
 dependencies = [
  "actix-cors",
  "actix-session",
