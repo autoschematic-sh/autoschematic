@@ -1,0 +1,41 @@
+name: Verify Autoschematic
+description: Build the CLI and scoreboard connector and run the external verification sequences.
+runs:
+  using: composite
+  steps:
+    - name: Checkout verification suite
+      uses: actions/checkout@v4
+      with:
+        repository: autoschematic-sh/autoschematic-verification-suite
+        path: autoschematic-verification-suite
+        persist-credentials: false
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache dependencies for both Cargo workspaces
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: |
+          autoschematic
+          autoschematic-verification-suite
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    # These binaries only run test sequences. Avoid the release profile's full LTO.
+    - name: Install Autoschematic
+      shell: bash
+      working-directory: autoschematic
+      run: cargo install --locked --debug --path autoschematic
+
+    - name: Build and install the scoreboard connector
+      shell: bash
+      working-directory: autoschematic-verification-suite
+      run: |
+        cargo build --bin autoschematic-connector-scoreboard-dummy
+        install_root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}"
+        install -m 755 target/debug/autoschematic-connector-scoreboard-dummy "$install_root/bin/"
+
+    - name: Run verification suite
+      shell: bash
+      working-directory: autoschematic-verification-suite
+      run: bash run_suite.sh

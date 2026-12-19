@@ -5,6 +5,18 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  OPENSSL_NO_VENDOR: 1
+
 jobs:
   verify:
     name: Run Verification Suite (MacOS)
@@ -16,31 +28,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: autoschematic
+          persist-credentials: false
 
-      - name: Checkout verification suite
-        uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
         with:
-          repository: autoschematic-sh/autoschematic-verification-suite
-          path: autoschematic-verification-suite
-          token: ${{ secrets.GITHUB_TOKEN }}
+          version: "32.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install protobuf
-        run: brew install protobuf
-
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Autoschematic
-        working-directory: autoschematic
-        run: |
-          cargo install --path autoschematic
-
-      - name: Install Scoreboard Connector
-        working-directory: autoschematic-verification-suite
-        run: |
-          cargo install --path autoschematic-connector-scoreboard-dummy
-
-      - name: Run verification suite
-        working-directory: autoschematic-verification-suite
-        run: |
-          bash run_suite.sh
+      - uses: ./autoschematic/.github/actions/verify
