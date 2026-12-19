@@ -16,14 +16,12 @@ use crate::{
         Connector, ConnectorOutbox, DocIdent, FilterResponse, GetDocResponse, GetResourceResponse, OpExecResponse,
         PlanResponseElement, SkeletonResponse, TaskExecResponse, VirtToPhyResponse,
         handle::{ConnectorHandle, ConnectorHandleStatus},
-        spawn::{random_error_dump_path, random_socket_path},
+        spawn::{launch_client, random_error_dump_path, random_socket_path},
     },
     diag::DiagnosticResponse,
     error::ErrorMessage,
-    grpc_bridge,
     keystore::KeyStore,
     secret::SealedSecret,
-    tarpc_bridge::{self},
     util::{passthrough_env_from_env, passthrough_secrets_from_env},
 };
 use anyhow::{Context, bail};
@@ -646,10 +644,7 @@ pub async fn launch_server_binary_sandboxed(
 
     tracing::info!("Launching client at {:?}", socket);
 
-    let client = match spec.protocol() {
-        crate::config::Protocol::Tarpc => tarpc_bridge::launch_client(&socket).await?,
-        crate::config::Protocol::Grpc => grpc_bridge::launch_client(&socket).await?,
-    };
+    let client = launch_client(spec, &socket).await?;
 
     tracing::info!("Launched client.");
 

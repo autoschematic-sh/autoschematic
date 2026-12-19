@@ -13,12 +13,10 @@ use crate::{
         Connector, ConnectorOutbox, DocIdent, FilterResponse, GetDocResponse, GetResourceResponse, OpExecResponse,
         PlanResponseElement, SkeletonResponse, TaskExecResponse, VirtToPhyResponse,
         handle::{ConnectorHandle, ConnectorHandleStatus},
-        spawn::{random_error_dump_path, random_socket_path},
+        spawn::{launch_client, random_error_dump_path, random_socket_path},
     },
     diag::DiagnosticResponse,
-    grpc_bridge,
     keystore::KeyStore,
-    tarpc_bridge::{self},
     util::{passthrough_env_from_env, passthrough_secrets_from_env},
 };
 use anyhow::bail;
@@ -191,13 +189,22 @@ pub async fn launch_server_binary(
         command.wrap(JobObject);
     }
 
-    let child = command.spawn()?;
+    let mut child = command.spawn()?;
 
     tracing::info!("Launching client at {:?}", socket);
 
-    let client = match spec.protocol() {
-        crate::config::Protocol::Tarpc => tarpc_bridge::launch_client(&socket).await?,
-        crate::config::Protocol::Grpc => grpc_bridge::launch_client(&socket).await?,
+    let client = tokio::select! {
+        result = launch_client(spec, &socket) => result,
+        status = child.wait() => status.map_err(anyhow::Error::from).and_then(|status| {
+            bail!("Connector {shortname} exited before opening its endpoint ({status})")
+        }),
+    };
+    let client = match client {
+        Ok(client) => client,
+        Err(err) => {
+            let _ = child.start_kill();
+            return Err(err);
+        }
     };
 
     tracing::info!("Launched client.");
@@ -212,9 +219,22 @@ pub async fn launch_server_binary(
     })
 }
 
+impl UnsandboxConnectorHandle {
+    fn start_kill(&self) -> io::Result<()> {
+        let mut child = self.child.lock().unwrap();
+        if child.id().is_some() {
+            // Kill the whole process group or job, including children of go run.
+            child.start_kill()?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for UnsandboxConnectorHandle {
     fn drop(&mut self) {
-        self.child.lock().unwrap().start_kill().unwrap();
+        if let Err(err) = self.start_kill() {
+            tracing::debug!("Could not stop connector on drop: {err}");
+        }
 
         #[cfg(unix)]
         match std::fs::remove_file(&self.socket) {
@@ -234,36 +254,73 @@ impl Drop for UnsandboxConnectorHandle {
 pub static SYSINFO: Lazy<Arc<tokio::sync::Mutex<sysinfo::System>>> =
     Lazy::new(|| Arc::new(tokio::sync::Mutex::new(sysinfo::System::new())));
 
+fn running_pid(child: &mut dyn ChildWrapper) -> Option<u32> {
+    // A zombie still has a PID and can appear in sysinfo with zero RSS. Reap the
+    // leader via Tokio so its PID is cleared before a subsequent kill or drop.
+    let leader = child.inner_mut();
+    match leader.try_wait() {
+        Ok(Some(_)) => return None,
+        Ok(None) => {}
+        Err(err) => tracing::debug!("Could not check connector exit status: {err}"),
+    }
+    leader.id()
+}
+
 #[async_trait]
 impl ConnectorHandle for UnsandboxConnectorHandle {
     async fn status(&self) -> ConnectorHandleStatus {
-        let Some(pid) = self.child.lock().unwrap().inner().id() else {
+        let Some(pid) = running_pid(self.child.lock().unwrap().as_mut()) else {
             return ConnectorHandleStatus::Dead;
         };
 
         let pid = sysinfo::Pid::from_u32(pid);
 
-        SYSINFO.lock().await.refresh_processes_specifics(
+        let mut system = SYSINFO.lock().await;
+        system.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[pid]),
-            false,
+            true,
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
 
-        if let Some(p) = SYSINFO.lock().await.process(pid) {
-            return ConnectorHandleStatus::Alive {
+        if let Some(p) = system.process(pid) {
+            ConnectorHandleStatus::Alive {
                 memory: p.memory(),
                 cpu_usage: p.cpu_usage(),
-            };
+            }
         } else {
-            return ConnectorHandleStatus::Dead;
+            ConnectorHandleStatus::Dead
         }
     }
 
     async fn kill(&self) -> anyhow::Result<()> {
-        unsafe {
-            self.child.lock().unwrap().inner_child_mut().start_kill().unwrap();
-        }
+        self.start_kill()?;
+        Ok(())
+    }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn sampling_reaps_an_exited_connector() -> anyhow::Result<()> {
+        let mut command = CommandWrap::with_new(std::env::current_exe()?, |command| {
+            command.arg("--list").stdout(std::process::Stdio::null());
+        });
+        #[cfg(unix)]
+        command.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(JobObject);
+        let mut child = command.spawn()?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while running_pid(child.as_mut()).is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(child.id().is_none());
+        assert!(running_pid(child.as_mut()).is_none());
         Ok(())
     }
 }

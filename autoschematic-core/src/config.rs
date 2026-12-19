@@ -148,6 +148,11 @@ pub enum Spec {
         #[serde(default)]
         root: Option<PathBuf>,
     },
+    GoRemote {
+        package: String,
+        #[serde(default)]
+        go: Option<PathBuf>,
+    },
     PythonLocal {
         path: PathBuf,
     },
@@ -159,6 +164,22 @@ pub struct SpecCommand {
     pub args: Vec<String>,
 }
 
+fn cargo_executable(package: &str, binary: Option<&str>) -> anyhow::Result<PathBuf> {
+    let root = ["CARGO_INSTALL_ROOT", "CARGO_HOME"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .ok_or_else(|| anyhow::anyhow!("Cannot determine Cargo install directory"))?;
+    let name = binary.unwrap_or(package);
+    let mut path = root.join("bin").join(name);
+    if cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe") {
+        path.as_mut_os_string().push(std::env::consts::EXE_SUFFIX);
+    }
+    Ok(path)
+}
+
 impl Spec {
     pub fn protocol(&self) -> Protocol {
         match self {
@@ -167,7 +188,7 @@ impl Spec {
             Spec::CargoLocal { protocol, .. } => protocol.clone(),
             Spec::Pip { protocol, .. } => protocol.clone(),
             Spec::TypescriptLocal { .. } => Protocol::Grpc,
-            Spec::GoLocal { .. } => Protocol::Grpc,
+            Spec::GoLocal { .. } | Spec::GoRemote { .. } => Protocol::Grpc,
             Spec::PythonLocal { .. } => Protocol::Grpc,
         }
     }
@@ -224,28 +245,11 @@ impl Spec {
                     args: Vec::new(),
                 })
             }
-            Spec::Cargo { name, .. } => {
-                let cargo_home = match std::env::var("CARGO_HOME") {
-                    Ok(p) => PathBuf::from(p),
-                    Err(_) => {
-                        let Ok(home) = std::env::var("HOME") else {
-                            bail!("$HOME not set!");
-                        };
-                        PathBuf::from(home).join(".cargo")
-                    }
-                };
-
-                // TODO Also parse `binary` and check .cargo/.cargo.toml
-                let binary_path = cargo_home.join("bin").join(name);
-
+            Spec::Cargo { name, binary, .. } => {
+                let binary_path = cargo_executable(name, binary.as_deref())?;
                 if !binary_path.is_file() {
                     bail!("launch_server_binary: {}: not found", binary_path.display())
                 }
-                // let mut command = tokio::process::Command::new(binary_path);
-                // let args = [shortname.into(), prefix.into(), socket.clone(), error_dump.clone()];
-                // command.args(args);
-                // command.stdout(io::stderr());
-                // command
                 Ok(SpecCommand {
                     binary: binary_path,
                     args: Vec::new(),
@@ -324,6 +328,17 @@ impl Spec {
                 };
 
                 Ok(SpecCommand { binary, args })
+            }
+            Spec::GoRemote { package, go } => {
+                let (path, version) = package.split_once('@').unwrap_or((package, "latest"));
+                if path.is_empty() || path.starts_with(['-', '.', '/', '\\']) || version.is_empty() {
+                    bail!("GoRemote requires a Go import path with an optional @version, got {package:?}");
+                }
+
+                Ok(SpecCommand {
+                    binary: go.clone().unwrap_or_else(|| PathBuf::from("go")),
+                    args: vec!["run".into(), format!("{path}@{version}")],
+                })
             }
             Spec::Pip {
                 name, binary, module, ..
@@ -433,8 +448,18 @@ impl AutoschematicConfig {
 }
 
 #[cfg(test)]
-mod go_local_tests {
+mod spec_tests {
     use super::*;
+
+    #[test]
+    fn cargo_uses_the_configured_binary_and_native_suffix() {
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let package = cargo_executable("example", None).unwrap();
+        assert!(package.ends_with(format!("bin/example{suffix}")));
+        let binary = cargo_executable("example", Some("widget")).unwrap();
+        assert!(binary.ends_with(format!("bin/widget{suffix}")));
+        assert_eq!(binary, cargo_executable("example", Some(&format!("widget{suffix}"))).unwrap());
+    }
 
     #[test]
     fn go_local_module_command_and_defaults() {
@@ -466,5 +491,38 @@ mod go_local_tests {
             root: None,
         };
         assert!(missing.command().is_err());
+    }
+
+    #[test]
+    fn go_remote_preserves_version_and_uses_grpc() {
+        let spec: Spec = crate::util::RON
+            .from_str(r#"GoRemote(package: "github.com/example/connectors/cmd/widget@v1.2.3")"#)
+            .unwrap();
+        assert_eq!(spec.protocol(), Protocol::Grpc);
+        assert!(spec.pre_command().unwrap().is_none());
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("go"));
+        assert_eq!(command.args, ["run", "github.com/example/connectors/cmd/widget@v1.2.3"]);
+    }
+
+    #[test]
+    fn go_remote_defaults_to_latest_and_accepts_a_custom_go() {
+        let spec: Spec = crate::util::RON
+            .from_str(r#"GoRemote(package: "github.com/example/connector", go: "custom-go")"#)
+            .unwrap();
+        let command = spec.command().unwrap();
+        assert_eq!(command.binary, PathBuf::from("custom-go"));
+        assert_eq!(command.args, ["run", "github.com/example/connector@latest"]);
+    }
+
+    #[test]
+    fn go_remote_rejects_incomplete_references_and_flags() {
+        for package in ["", "./connector", "github.com/example/connector@", "-exec=other"] {
+            let spec = Spec::GoRemote {
+                package: package.into(),
+                go: None,
+            };
+            assert!(spec.command().is_err(), "accepted {package:?}");
+        }
     }
 }

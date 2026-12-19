@@ -35,18 +35,8 @@ pub use ron::ser::PrettyConfig;
 pub fn repo_root() -> Result<PathBuf, AutoschematicError> {
     let repo = Repository::discover(PathBuf::from("."));
     match repo {
-        Ok(repo) => {
-            let repo_root = if repo.is_bare() {
-                repo.path()
-            } else {
-                let Some(parent) = repo.path().parent() else {
-                    return Err(anyhow::anyhow!("Normal repo, but .git has no parent?").into());
-                };
-                parent
-            };
-
-            Ok(PathBuf::from(repo_root))
-        }
+        // Linked worktrees keep their Git metadata outside the checkout.
+        Ok(repo) => Ok(repo.workdir().unwrap_or_else(|| repo.path()).to_owned()),
         Err(e) => Err(AutoschematicError {
             kind: AutoschematicErrorType::InternalError(anyhow::anyhow!(
                 "Couldn't discover a Git repository at: {:?}: {}",
@@ -61,7 +51,12 @@ pub fn load_autoschematic_config() -> anyhow::Result<AutoschematicConfig> {
     let repo_root = repo_root()?;
     let config_path = repo_root.join("autoschematic.ron");
     let config_body = std::fs::read_to_string(config_path).context("Reading autoschematic.ron")?;
-    let config_file: AutoschematicConfig = RON.from_str(&config_body).context("Parsing autoschematic.ron")?;
+    parse_autoschematic_config(&config_body)
+}
+
+/// Parse and validate an autoschematic.ron buffer without requiring a Git repository or changing directories.
+pub fn parse_autoschematic_config(config_body: &str) -> anyhow::Result<AutoschematicConfig> {
+    let config_file: AutoschematicConfig = RON.from_str(config_body).context("Parsing autoschematic.ron")?;
 
     for prefix in config_file.prefixes.keys() {
         if prefix.trim() != prefix {
@@ -114,7 +109,7 @@ pub fn load_autoschematic_config() -> anyhow::Result<AutoschematicConfig> {
                 continue;
             }
 
-            if prefix.starts_with(other_prefix) {
+            if Path::new(prefix).starts_with(other_prefix) {
                 bail!(
                     "Autoschematic prefix {} is inside another prefix {}. This is disallowed.",
                     prefix,

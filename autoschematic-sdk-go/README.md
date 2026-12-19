@@ -1,48 +1,70 @@
 # Autoschematic Go SDK
 
-Implement Autoschematic connectors in Go using the same gRPC protocol as the
-Rust, Python, and TypeScript SDKs. Requires Go 1.24 or newer. The CLI and SDK use Unix sockets on Unix and local named pipes on Windows.
+Build Autoschematic connectors in Go. The SDK requires Go 1.24 or newer and
+serves gRPC over Unix sockets on Unix and named pipes on Windows.
 
-Embed `autoschematic.BaseConnector` and implement `Filter`, `List`, `Get`, `Plan`,
-and `OpExec`. Start the process with `autoschematic.ConnectorMain(factory)`;
-the factory receives the configured connector name and resource prefix.
-`BaseConnector` provides optional API defaults, including byte equality and
-identity address translation. Override these when your provider needs semantic
-equality or physical address mapping. See `examples/dummy_connector`.
+## Run a connector from GitHub
 
-Configure a local connector with:
+Add a `GoRemote` connector to your prefix in `autoschematic.ron`.
 
 ```ron
 Connector(
-    shortname: "digitalocean",
-    spec: GoLocal(
-        root: "../connector-dev/autoschematic-connector-digitalocean",
-        path: ".",
+    shortname: "widgets",
+    spec: GoRemote(
+        package: "github.com/example/widget-connector/cmd/widgets@v1.2.3",
     ),
 )
 ```
 
-`root` is optional and selects the Go module directory with `go -C`.
-Paths are resolved from the infrastructure repository root. `path` is the
-package or Go source file passed to `go run`. The optional `go` field selects
-an alternate Go executable; the default is `go` on PATH. GoLocal uses gRPC.
-The connector inherits the process environment and configured connector env.
+Use the import path of the connector’s `main` package. The suffix can be a Go
+module version, branch, or commit. If you omit it, Autoschematic uses `@latest`.
+Pin a version or commit for repeatable runs.
 
-For development against a sibling Autoschematic checkout, a connector module
-can use:
+Autoschematic runs `go run package@version` when the connector starts. Go
+downloads and caches the module using its usual settings, including `GOPRIVATE`
+for private repositories. There’s no separate install step. Set `go` to use a
+different Go executable. [Go command reference](https://pkg.go.dev/cmd/go#hdr-Compile_and_run_Go_program)
 
-```go
-replace github.com/autoschematic-sh/autoschematic/autoschematic-sdk-go => ../../autoschematic/autoschematic-sdk-go
+## Run a connector from a checkout
+
+```ron
+Connector(
+    shortname: "widgets",
+    spec: GoLocal(
+        root: "../widget-connector",
+        path: "./cmd/widgets",
+    ),
+)
 ```
 
-The launcher handles SIGINT/SIGTERM and writes startup errors to the error-dump
-path supplied by Autoschematic. RPC errors return gRPC Internal status; an empty
-Plan current/desired payload represents absence, as specified by connector.proto.
-The launch endpoint must be unused. On Windows the CLI generates a `\\.\pipe\autoschematic-…` name, and the Go listener grants access to the current Windows user.
+`root` is the Go module directory, relative to the infrastructure repository.
+`path` is the package directory or `.go` file to run from there. If you omit
+`root`, `path` is relative to the infrastructure repository. Both `GoLocal` and
+`GoRemote` use `go` from `PATH` by default and pass the configured connector
+environment to the process.
 
-Run `go test -race ./...` and `go vet ./...` in this directory.
-Generated protobuf bindings are checked in. To regenerate, install
-`google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11` and
-`google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.1` with `go install`, put
-those binaries on PATH, and run `scripts/gen_proto.sh` (requires protoc).
-The shared schema is `../autoschematic-core/proto/connector.proto`.
+## Write a connector
+
+Embed `autoschematic.BaseConnector` and implement `Filter`, `List`, `Get`, `Plan`,
+and `OpExec`. Call `autoschematic.ConnectorMain` with a factory that takes the
+configured connector name and resource prefix. The base connector compares
+resources byte for byte and passes addresses through unchanged. Override those
+methods if your provider needs different behavior. [Working example](examples/dummy_connector/main.go)
+
+For SDK development, add a `replace` directive to the connector’s `go.mod`
+pointing at your SDK checkout.
+
+```go
+replace github.com/autoschematic-sh/autoschematic/autoschematic-sdk-go => ../autoschematic/autoschematic-sdk-go
+```
+
+## Develop the SDK
+
+Run `go test -race ./...` and `go vet ./...` from this directory. To regenerate
+the checked-in bindings, install `protoc` and both Go plugins, put them on `PATH`,
+and run `scripts/gen_proto.sh`. [Shared protobuf schema](../autoschematic-core/proto/connector.proto)
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.1
+```

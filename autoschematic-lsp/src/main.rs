@@ -15,7 +15,7 @@ use autoschematic_core::{
     manifest::ConnectorManifest,
     ron::path_at::{self, Component},
     template::{self},
-    util::{RON, split_prefix_addr},
+    util::{RON, parse_autoschematic_config, split_prefix_addr},
     workflow::{
         filter::filter,
         get::get,
@@ -506,12 +506,12 @@ impl Backend {
     async fn try_reload_config(&self) -> anyhow::Result<()> {
         let config: Option<AutoschematicConfig> = if PathBuf::from("autoschematic.ron").is_file() {
             match tokio::fs::read_to_string("autoschematic.ron").await {
-                Ok(config_body) => match RON.from_str(&config_body) {
+                Ok(config_body) => match parse_autoschematic_config(&config_body) {
                     Ok(new_config) => Some(new_config),
                     Err(e) => {
-                        eprintln!("Failed to parse autoschematic.ron: {e}");
+                        eprintln!("Failed to parse autoschematic.ron: {e:#}");
                         self.client
-                            .log_message(MessageType::ERROR, format!("Failed to parse autoschematic.ron: {e}"))
+                            .log_message(MessageType::ERROR, format!("Failed to parse autoschematic.ron: {e:#}"))
                             .await;
                         None
                     }
