@@ -51,7 +51,6 @@ rand = "0.9.1"
 tracing-subscriber = "0.3.19"
 colored = "3.0.0"
 async-trait = "0.1.88"
-toml = "0.9.5"
 dirs = "6.0.0"
 http = "1.4.0"
 

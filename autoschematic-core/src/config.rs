@@ -164,6 +164,22 @@ pub struct SpecCommand {
     pub args: Vec<String>,
 }
 
+fn cargo_executable(package: &str, binary: Option<&str>) -> anyhow::Result<PathBuf> {
+    let root = ["CARGO_INSTALL_ROOT", "CARGO_HOME"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .ok_or_else(|| anyhow::anyhow!("Cannot determine Cargo install directory"))?;
+    let name = binary.unwrap_or(package);
+    let mut path = root.join("bin").join(name);
+    if cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe") {
+        path.as_mut_os_string().push(std::env::consts::EXE_SUFFIX);
+    }
+    Ok(path)
+}
+
 impl Spec {
     pub fn protocol(&self) -> Protocol {
         match self {
@@ -229,28 +245,11 @@ impl Spec {
                     args: Vec::new(),
                 })
             }
-            Spec::Cargo { name, .. } => {
-                let cargo_home = match std::env::var("CARGO_HOME") {
-                    Ok(p) => PathBuf::from(p),
-                    Err(_) => {
-                        let Ok(home) = std::env::var("HOME") else {
-                            bail!("$HOME not set!");
-                        };
-                        PathBuf::from(home).join(".cargo")
-                    }
-                };
-
-                // TODO Also parse `binary` and check .cargo/.cargo.toml
-                let binary_path = cargo_home.join("bin").join(name);
-
+            Spec::Cargo { name, binary, .. } => {
+                let binary_path = cargo_executable(name, binary.as_deref())?;
                 if !binary_path.is_file() {
                     bail!("launch_server_binary: {}: not found", binary_path.display())
                 }
-                // let mut command = tokio::process::Command::new(binary_path);
-                // let args = [shortname.into(), prefix.into(), socket.clone(), error_dump.clone()];
-                // command.args(args);
-                // command.stdout(io::stderr());
-                // command
                 Ok(SpecCommand {
                     binary: binary_path,
                     args: Vec::new(),
@@ -449,8 +448,18 @@ impl AutoschematicConfig {
 }
 
 #[cfg(test)]
-mod go_tests {
+mod spec_tests {
     use super::*;
+
+    #[test]
+    fn cargo_uses_the_configured_binary_and_native_suffix() {
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let package = cargo_executable("example", None).unwrap();
+        assert!(package.ends_with(format!("bin/example{suffix}")));
+        let binary = cargo_executable("example", Some("widget")).unwrap();
+        assert!(binary.ends_with(format!("bin/widget{suffix}")));
+        assert_eq!(binary, cargo_executable("example", Some(&format!("widget{suffix}"))).unwrap());
+    }
 
     #[test]
     fn go_local_module_command_and_defaults() {

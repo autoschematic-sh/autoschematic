@@ -1,8 +1,7 @@
 use anyhow::Context;
 use autoschematic_core::{
-    config::AutoschematicConfig,
     config_rbac::AutoschematicRbacConfig,
-    util::{RON, repo_root},
+    util::{RON, parse_autoschematic_config, repo_root},
 };
 use std::path::Path;
 
@@ -13,9 +12,7 @@ pub fn validate() -> anyhow::Result<()> {
 fn validate_repo(repo_root: &Path) -> anyhow::Result<()> {
     let config_path = repo_root.join("autoschematic.ron");
 
-    let _config: AutoschematicConfig = RON
-        .from_str(&std::fs::read_to_string(&config_path).context("Reading autoschematic.ron")?)
-        .context("Parsing autoschematic.ron")?;
+    parse_autoschematic_config(&std::fs::read_to_string(&config_path).context("Reading autoschematic.ron")?)?;
 
     let rbac_config_path = repo_root.join("autoschematic.rbac.ron");
     if rbac_config_path.is_file() {
@@ -55,6 +52,25 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn only_path_ancestors_count_as_overlapping_prefixes() {
+        let repo = TestRepo::new();
+        let file = repo.path().join("autoschematic.ron");
+        let siblings = r#"AutoschematicConfig(prefixes: {
+            "dev": Prefix(connectors: []), "development": Prefix(connectors: []),
+        })"#;
+        std::fs::write(&file, siblings).unwrap();
+        validate_repo(repo.path()).unwrap();
+
+        std::fs::write(&file, siblings.replace("development", "dev/team")).unwrap();
+        assert!(
+            validate_repo(repo.path())
+                .unwrap_err()
+                .to_string()
+                .contains("inside another prefix")
+        );
     }
 
     #[test]
